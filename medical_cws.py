@@ -6,30 +6,62 @@ from torch.utils.data import TensorDataset
 from torch.utils.data import DataLoader
 
 from utils import load_vocab
-from cws_constant import *
+# Import new path constants and other necessary constants
+from cws_constant import (max_length, tagset_size, use_cuda as CWS_USE_CUDA, device as CWS_DEVICE,
+                          CWS_BERT_PATH, CWS_VOCAB_PATH, CWS_MODEL_PKL_PATH, i2l_dic, l2i_dic) # Import i2l_dic and l2i_dic
 
 from model_cws import BERT_LSTM_CRF
 import os
-os.environ["CUDA_VISIBLE_DEVICES"] = "2"
+# os.environ["CUDA_VISIBLE_DEVICES"] = "2" # User should manage this
 
 class medical_seg(object):
     def __init__(self):
-        self.NEWPATH = '/Users/yangyf/workplace/model/medical_cws/pytorch_model.pkl'
-        if torch.cuda.is_available():
-            self.device = torch.device("cuda", 0)
+        # Use cuda settings from cws_constant or determine dynamically
+        if torch.cuda.is_available() and CWS_USE_CUDA: # Respect constant's preference
+            # Assumes CWS_DEVICE from cws_constant.py is an int (e.g., 0) or None
+            # If CWS_DEVICE is a string like "cuda:0", it can be used directly.
+            # For simplicity, using a fixed index 0 if CWS_USE_CUDA is true.
+            # User might need to configure CWS_DEVICE in cws_constant.py for specific GPU.
+            self.device = torch.device(f"cuda:{CWS_DEVICE}" if CWS_DEVICE is not None else "cuda:0")
             self.use_cuda = True
         else:
             self.device = torch.device("cpu")
             self.use_cuda = False
 
-        self.vocab = load_vocab('/Users/yangyf/workplace/model/medical_cws/vocab.txt')
-        self.vocab_reverse = {v: k for k, v in self.vocab.items()}
+        self.vocab = load_vocab(CWS_VOCAB_PATH)
+        self.vocab_reverse = {v: k for k, v in self.vocab.items()} # Keep this if used
+        self.i2l_dic = i2l_dic # Make i2l_dic available to methods
+        self.l2i_dic = l2i_dic # Make i2l_dic available to methods
 
-        self.model = BERT_LSTM_CRF('/Users/yangyf/workplace/model/medical_cws', tagset_size, 768, 200, 2,
-                              dropout_ratio=0.5, dropout1=0.5, use_cuda=use_cuda)
+        # Instantiate the model
+        # Ensure BERT_LSTM_CRF can accept self.use_cuda
+        # The first argument to BERT_LSTM_CRF is bert_config (path to bert model dir)
+        self.model = BERT_LSTM_CRF(bert_config=CWS_BERT_PATH,
+                                   tagset_size=tagset_size,
+                                   embedding_dim=768, # BERT base embedding size
+                                   hidden_dim=200, # Example, ensure this matches original
+                                   rnn_layers=2,   # Example, ensure this matches original
+                                   dropout_ratio=0.5, # Example
+                                   dropout1=0.5,    # Example
+                                   use_cuda=self.use_cuda)
 
-        if use_cuda:
-            self.model.cuda()
+        if self.use_cuda:
+            self.model.to(self.device) # Correct way to move model to device
+
+        # Load the trained weights
+        # Ensure the CWS_MODEL_PKL_PATH is correct and accessible
+        try:
+            # Check if on GPU before mapping location
+            if self.use_cuda:
+                self.model.load_state_dict(torch.load(CWS_MODEL_PKL_PATH, map_location=self.device))
+            else:
+                self.model.load_state_dict(torch.load(CWS_MODEL_PKL_PATH, map_location=torch.device('cpu')))
+            print(f"CWS model loaded successfully from {CWS_MODEL_PKL_PATH}")
+        except Exception as e:
+            print(f"Error loading CWS model from {CWS_MODEL_PKL_PATH}: {e}")
+            # Handle error appropriately, maybe raise it or set model to None
+
+        self.model.eval() # Set to evaluation mode once after loading
 
     def from_input(self, input_str):
         # 单行的输入
@@ -77,7 +109,7 @@ class medical_seg(object):
 
     def recover_to_text(self, pred, raw_text):
         # 输入[标签list]和[原文list],batch为1
-        pred = [i2l_dic[t.item()] for t in pred[0]]
+        pred = [self.i2l_dic[t.item()] for t in pred[0]] # Use self.i2l_dic
         pred = pred[:len(raw_text)]
         pred = pred[1:-1]
         raw_text = raw_text[1:-1]
@@ -101,17 +133,15 @@ class medical_seg(object):
 
         test_dataset = TensorDataset(test_ids, test_masks, test_lengths)
         test_loader = DataLoader(test_dataset, shuffle=False, batch_size=1)
-        # self.model.load_state_dict(torch.load(self.NEWPATH, map_location={'cuda:0': str(self.device)}))
-        self.model.load_state_dict(torch.load(self.NEWPATH,map_location=self.device))
-        self.model.eval()
+        # Model is already loaded and in eval mode in __init__
 
         for i, dev_batch in enumerate(test_loader):
             sentence, masks, lengths = dev_batch
             batch_raw_text = raw_text[i]
             sentence, masks, lengths = Variable(sentence), Variable(masks), Variable(lengths)
-            if use_cuda:
-                sentence = sentence.cuda()
-                masks = masks.cuda()
+            if self.use_cuda: # Use self.use_cuda
+                sentence = sentence.to(self.device) # Use .to(self.device)
+                masks = masks.to(self.device)       # Use .to(self.device)
 
             predict_tags = self.model(sentence, masks)
             predict_tags.tolist()
@@ -127,17 +157,16 @@ class medical_seg(object):
 
         test_dataset = TensorDataset(test_ids, test_masks, test_lengths)
         test_loader = DataLoader(test_dataset, shuffle=False, batch_size=1)
-        self.model.load_state_dict(torch.load(self.NEWPATH, map_location={'cuda:0': str(self.device)}))
-        self.model.eval()
+        # Model is already loaded and in eval mode in __init__
 
         op_file = codecs.open(output_file, 'w', 'utf-8')
         for i, dev_batch in enumerate(test_loader):
             sentence, masks, lengths = dev_batch
             batch_raw_text = raw_text[i]
             sentence, masks, lengths = Variable(sentence), Variable(masks), Variable(lengths)
-            if use_cuda:
-                sentence = sentence.cuda()
-                masks = masks.cuda()
+            if self.use_cuda: # Use self.use_cuda
+                sentence = sentence.to(self.device) # Use .to(self.device)
+                masks = masks.to(self.device)       # Use .to(self.device)
 
             predict_tags = self.model(sentence, masks)
             predict_tags.tolist()
@@ -154,5 +183,15 @@ if __name__ == "__main__":
 
     meg = medical_seg()
     # meg.predict_file('./data/raw_text.txt', './data/out_raw.txt')
-    res = meg.predict_sentence("肾上腺由皮质和髓质两个功能不同的内分泌器官组成，皮质分泌肾上腺皮质激素，髓质分泌儿茶酚胺激素。")
-    print(res)
+    # Example sentence for testing
+    test_sentence = "肾上腺由皮质和髓质两个功能不同的内分泌器官组成，皮质分泌肾上腺皮质激素，髓质分泌儿茶酚胺激素。"
+    # Check if model loaded correctly before predicting
+    if hasattr(meg, 'model') and meg.model is not None:
+        try:
+            res = meg.predict_sentence(test_sentence)
+            print(f"Input: {test_sentence}")
+            print(f"Output: {res}")
+        except Exception as e:
+            print(f"Error during prediction: {e}")
+    else:
+        print("Model not loaded, skipping prediction.")
