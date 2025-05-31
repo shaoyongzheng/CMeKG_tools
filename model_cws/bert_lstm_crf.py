@@ -55,12 +55,14 @@ class BERT_LSTM_CRF(nn.Module):
         return lstm_feats
 
     def forward(self, sentence, masks):
-        lstm_feats = self.get_output_score(sentence)  # [16, 150, 9]
+        # Pass the masks to get_output_score as attention_mask
+        lstm_feats = self.get_output_score(sentence, attention_mask=masks)
         scores, tag_seq = self.crf._viterbi_decode(lstm_feats, masks.byte())
         return tag_seq
 
     def neg_log_likelihood_loss(self, sentence, mask, tags):
-        lstm_feats = self.get_output_score(sentence)
+        # Pass the mask to get_output_score as attention_mask
+        lstm_feats = self.get_output_score(sentence, attention_mask=mask)
         loss_value = self.crf.neg_log_likelihood_loss(lstm_feats, mask, tags)
         batch_size = lstm_feats.size(0)
         loss_value /= float(batch_size)
