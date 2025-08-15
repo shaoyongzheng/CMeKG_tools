@@ -204,3 +204,124 @@ if __name__ == "__main__":
     pass
 
 
+def get_ner_fmeasure(golden_labels_list, predict_labels_list, label_type="BIO"):
+    """
+    Calculate P, R, F1 for NER tasks.
+    Args:
+        golden_labels_list: list of lists of golden tags (e.g., [['B-PER', 'I-PER', 'O'], ['B-LOC']])
+        predict_labels_list: list of lists of predicted tags
+        label_type: one of ["BIO", "BIOES"]
+    Returns:
+        A tuple: (token_accuracy, precision, recall, f1_score)
+                 Note: token_accuracy is returned as 0.0 as it's not typically the primary NER metric.
+    """
+    assert len(golden_labels_list) == len(predict_labels_list)
+
+    correct_entities = 0
+    predicted_entities = 0
+    true_entities = 0
+
+    def get_entities(seq, label_type="BIO"):
+        entities = []
+        current_entity = None # tuple: ((start_idx, end_idx), entity_type_str)
+
+        for i, label in enumerate(seq):
+            # Handle 'O' or empty/None labels explicitly
+            if not label or label == 'O': # Treat empty or None string as 'O'
+                if current_entity:
+                    entities.append(current_entity)
+                    current_entity = None
+                continue
+
+            parts = label.split('-')
+            if len(parts) < 2: # Not a valid B, I, E, S tag, treat as O
+                if current_entity:
+                    entities.append(current_entity)
+                    current_entity = None
+                continue
+
+            tag_type = parts[0]
+            entity_type = parts[-1]
+
+            if label_type == "BIOES":
+                if tag_type == 'S':
+                    if current_entity: # Should ideally not happen if prev was not O
+                        entities.append(current_entity)
+                    entities.append(((i, i), entity_type))
+                    current_entity = None
+                elif tag_type == 'B':
+                    if current_entity: # Error in sequence or previous entity not closed
+                        entities.append(current_entity)
+                    current_entity = ((i, -1), entity_type) # Mark start, end undecided
+                elif tag_type == 'I': # BIOES uses I, not M. Treat M as I.
+                    if current_entity and current_entity[1] == entity_type and current_entity[0][1] == -1:
+                        pass # Still in middle of the entity
+                    else: # Error or unexpected I
+                        if current_entity: entities.append(current_entity)
+                        current_entity = None
+                elif tag_type == 'E':
+                    if current_entity and current_entity[1] == entity_type and current_entity[0][1] == -1: # Check if type matches and entity is open
+                        current_entity = ((current_entity[0][0], i), entity_type)
+                        entities.append(current_entity)
+                        current_entity = None
+                    else: # Error or unexpected E
+                        if current_entity: entities.append(current_entity) # Close previous if any
+                        # Potentially treat E as S if no B is open, or as an error
+                        # For strictness, if no current_entity or type mismatch, this E is part of an invalid sequence.
+                        current_entity = None
+
+            elif label_type == "BIO":
+                if tag_type == 'B':
+                    if current_entity: # Previous entity was not closed by an O tag
+                        entities.append(current_entity)
+                    current_entity = ((i, i), entity_type) # Start new entity
+                elif tag_type == 'I':
+                    if current_entity and current_entity[1] == entity_type:
+                        # Extend current entity's end index
+                        current_entity = ((current_entity[0][0], i), entity_type)
+                    else: # 'I' without a preceding 'B' or 'I' of the same type, or after 'O'
+                        if current_entity: entities.append(current_entity) # Close previous if any
+                        # BIO interpretation: an I without proper start is often an error or sometimes treated as B
+                        # For strict evaluation, could ignore this I or start a new entity if policy allows
+                        current_entity = None # Reset/ignore malformed I tag start
+
+            # This check is now implicitly handled by the 'O' check at the beginning of the next iteration,
+            # or by the final check after the loop.
+            # if i == len(seq) - 1 and current_entity:
+            #    entities.append(current_entity)
+            #    current_entity = None
+
+        # After loop, if an entity is still open (e.g. sequence ends with B-TAG or I-TAG)
+        if current_entity:
+            if label_type == "BIOES" and current_entity[0][1] == -1 : # Unclosed B/I in BIOES is invalid
+                 pass # Invalid entity, ignore or handle as error
+            else: # For BIO, or validly ended BIOES (though E or S should close it)
+                entities.append(current_entity)
+        return set(entities)
+
+    for golden_labels, predict_labels in zip(golden_labels_list, predict_labels_list):
+        true_entities_in_seq = get_entities(golden_labels, label_type)
+        predict_entities_in_seq = get_entities(predict_labels, label_type)
+
+        correct_entities += len(true_entities_in_seq & predict_entities_in_seq)
+        predicted_entities += len(predict_entities_in_seq)
+        true_entities += len(true_entities_in_seq)
+
+    if predicted_entities == 0:
+        precision = 0.0
+    else:
+        precision = correct_entities / predicted_entities
+
+    if true_entities == 0:
+        recall = 0.0 # Or 1.0 if predicted_entities is also 0 (debated)
+    else:
+        recall = correct_entities / true_entities
+
+    if precision + recall == 0.0:
+        f1 = 0.0
+    else:
+        f1 = 2 * precision * recall / (precision + recall)
+
+    # Returning 0.0 for acc (token-level accuracy) as it's not calculated here
+    # and to match the expected tuple size (acc, p, r, f) from train_ner.py context.
+    return 0.0, precision, recall, f1
